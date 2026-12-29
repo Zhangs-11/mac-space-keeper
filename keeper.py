@@ -7,6 +7,7 @@ import shutil
 import stat
 import subprocess
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 GIB = 1024 ** 3
@@ -114,11 +115,100 @@ def builds(root):
     return dict(sorted(result.items(), key=lambda pair: -pair[1]))
 
 
+def due(now, state, free):
+    slot = now.replace(hour=19, minute=30, second=0, microsecond=0)
+    if now < slot:
+        slot -= timedelta(days=1)
+    previous = state.get("checked")
+    if previous is None and slot.date() != now.date():
+        return None
+    if previous and previous >= slot.timestamp():
+        return None
+    sunday = slot - timedelta(days=(slot.weekday() + 1) % 7)
+    weekly = sunday.timestamp() > previous if previous else slot == sunday
+    return slot.timestamp(), (weekly or free < 80) and state.get("attempt_day") != now.date().isoformat()
+
+
+def save(state):
+    temp = STORE / "state.tmp"
+    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+                           0o600), "w") as out:
+        json.dump(state, out, ensure_ascii=False, indent=2)
+    temp.replace(STORE / "state.json")
+
+
+def notify(state, now, key, message):
+    if now - state.get(key, 0) >= 21600:
+        subprocess.run(["/usr/bin/osascript", "-e",
+                        f'display notification "{message}" with title "Mac Space Keeper"'],
+                       check=True, timeout=10)
+        state[key] = now
+
+
+def tick(auto):
+    state_file = STORE / "state.json"
+    state = json.loads(state_file.read_text()) if state_file.exists() else {}
+    now = datetime.now()
+    stamp = now.timestamp()
+    current = snapshot()
+    previous = state.get("sample", {})
+    stressed = current["memory_pressure"] >= 2
+    repeated = (stressed and previous.get("memory_pressure", 0) >= 2
+                and 600 <= stamp - previous.get("time", 0) <= 1500)
+    state["sample"] = dict(current, time=stamp, auto=auto)
+    save(state)
+    task = due(now, state, current["free_gib"])
+    if task:
+        slot, clean = task
+        state["checked"] = slot
+        if clean and auto:
+            # 先登记本次尝试，避免中断后反复删除。
+            entry = {"started": now.isoformat(), "results": {}, "status": "incomplete"}
+            state["attempt_day"] = now.date().isoformat()
+            state["history"] = state.get("history", [])[-29:] + [entry]
+            save(state)
+            for tool, result in maintain(True):
+                entry["results"][tool] = result
+                save(state)
+            entry["free_gib_after"] = snapshot()["free_gib"]
+            entry["free_gib_before"] = current["free_gib"]
+            entry["status"] = "completed"
+            current["free_gib"] = entry["free_gib_after"]
+        save(state)
+    if current["free_gib"] < 50:
+        urgent = current["free_gib"] < 20
+        notify(state, stamp, "critical" if urgent else "low",
+               f"磁盘剩余 {current['free_gib']:.1f} GiB，请检查大文件。")
+    if repeated:
+        notify(state, stamp, "pressure", "连续两次检测到内存压力较高，请查看活动监视器。")
+    save(state)
+    return state["sample"]
+
+
+def scheduled(auto):
+    STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not local_dir(STORE) or STORE.stat().st_mode & 0o022:
+        raise PermissionError(STORE)
+    with os.fdopen(os.open(STORE / "lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+                           0o600), "r+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"status": "busy"}
+        return tick(auto)
+
+
 def main():
     parser = argparse.ArgumentParser(description="查看磁盘余量和内存压力")
     parser.add_argument("--projects", type=Path, help="只读统计指定目录中的构建文件")
     parser.add_argument("--preview", action="store_true", help="只读检查过期缓存")
+    parser.add_argument("--tick", choices=["monitor", "auto"], help="执行一次定时检查")
     args = parser.parse_args()
+    if args.tick:
+        if args.projects or args.preview:
+            parser.error("定时检查不能与只读选项一起使用")
+        print(json.dumps(scheduled(args.tick == "auto")))
+        return
     data = snapshot()
     if args.preview:
         data["preview"] = dict(maintain(False))
