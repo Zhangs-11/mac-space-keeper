@@ -21,6 +21,8 @@ class KeeperTest(unittest.TestCase):
         checked = {"checked": sunday.timestamp()}
         self.assertIsNone(keeper.due(sunday, checked, 5))
         monday = sunday + timedelta(days=1)
+        first = {"started_at": (sunday - timedelta(hours=3)).timestamp()}
+        self.assertTrue(keeper.due(sunday + timedelta(hours=12), first, 100)[1])
         self.assertFalse(keeper.due(monday, checked, 80)[1])
         self.assertTrue(keeper.due(monday, checked, 79)[1])
         self.assertTrue(keeper.due(monday + timedelta(days=7), checked, 90)[1])
@@ -71,3 +73,14 @@ class KeeperTest(unittest.TestCase):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.assertEqual(json.loads(subprocess.check_output(cmd, env=env)), {"status":"busy"})
             self.assertEqual(before, (store / "state.json").read_bytes())
+
+    def test_auto_isolated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            cmd = ["/usr/bin/python3", "-I", Path(keeper.__file__), "--tick", "auto"]
+            env = dict(os.environ, HOME=str(home))
+            for _ in range(2):
+                result = json.loads(subprocess.check_output(cmd, env=env))
+                self.assertTrue(result["auto"])
+            state = json.loads((home / keeper.STORE.relative_to(keeper.HOME) / "state.json").read_text())
+            self.assertLessEqual(len(state.get("history", [])), 1)

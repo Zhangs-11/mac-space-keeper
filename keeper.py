@@ -121,7 +121,9 @@ def due(now, state, free):
         slot -= timedelta(days=1)
     previous = state.get("checked")
     if previous is None and slot.date() != now.date():
-        return None
+        previous = state.get("started_at")
+        if previous is None:
+            return None
     if previous and previous >= slot.timestamp():
         return None
     sunday = slot - timedelta(days=(slot.weekday() + 1) % 7)
@@ -155,6 +157,7 @@ def tick(auto):
     stressed = current["memory_pressure"] >= 2
     repeated = (stressed and previous.get("memory_pressure", 0) >= 2
                 and 600 <= stamp - previous.get("time", 0) <= 1500)
+    state.setdefault("started_at", stamp)
     state["sample"] = dict(current, time=stamp, auto=auto)
     save(state)
     task = due(now, state, current["free_gib"])
@@ -163,7 +166,8 @@ def tick(auto):
         state["checked"] = slot
         if clean and auto:
             # 先登记本次尝试，避免中断后反复删除。
-            entry = {"started": now.isoformat(), "results": {}, "status": "incomplete"}
+            entry = {"started": now.isoformat(), "results": {}, "status": "incomplete",
+                     "free_gib_before": current["free_gib"]}
             state["attempt_day"] = now.date().isoformat()
             state["history"] = state.get("history", [])[-29:] + [entry]
             save(state)
@@ -171,9 +175,9 @@ def tick(auto):
                 entry["results"][tool] = result
                 save(state)
             entry["free_gib_after"] = snapshot()["free_gib"]
-            entry["free_gib_before"] = current["free_gib"]
             entry["status"] = "completed"
             current["free_gib"] = entry["free_gib_after"]
+            state["sample"]["free_gib"] = current["free_gib"]
         save(state)
     if current["free_gib"] < 50:
         urgent = current["free_gib"] < 20
