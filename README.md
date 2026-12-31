@@ -1,5 +1,7 @@
 # Mac Space Keeper
 
+[简体中文](README.md) | [English](README.en.md)
+
 macOS 本地磁盘维护工具。使用 Python 3.9 及以上版本的标准库和当前用户的 launchd，按需启动。默认运行只显示磁盘余量和内存压力。工具不上传扫描结果。
 
 ## 查看本机
